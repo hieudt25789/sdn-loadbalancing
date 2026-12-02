@@ -15,3 +15,4 @@ __pycache__/
 
 # OS
 .DS_Store
+results_fake*/
