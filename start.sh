@@ -27,31 +27,35 @@ fi
 
 if pgrep -f '[r]yu-manager.*controller/' >/dev/null; then
     echo "ERROR: Đã có Ryu controller đang chạy."
-    echo "Hãy dừng controller cũ trước khi chạy start.sh."
     exit 1
 fi
 
 if pgrep -f '[p]ython3 topology/topology.py' >/dev/null; then
     echo "ERROR: Mininet topology đang chạy."
-    echo "Hãy dừng topology cũ trước khi chạy start.sh."
     exit 1
 fi
 
-echo "Starting Ryu controller..."
-nohup "$RYU_MANAGER" --ofp-tcp-listen-port 6633 "$CONTROLLER" \
-    > logs/controller.log 2>&1 &
+echo "Yêu cầu quyền root để Ryu truy cập Mininet namespace..."
+sudo -v
 
-CONTROLLER_PID=$!
-echo "$CONTROLLER_PID" > logs/controller.pid
+echo "Starting Ryu controller as root..."
+sudo -n nohup "$RYU_MANAGER" \
+    --ofp-tcp-listen-port 6633 "$CONTROLLER" \
+    > logs/controller.log 2>&1 &
 
 sleep 3
 
-if ! kill -0 "$CONTROLLER_PID" 2>/dev/null; then
-    echo "ERROR: Ryu không khởi động được. Kiểm tra logs/controller.log"
+CONTROLLER_PID="$(pgrep -f '[r]yu-manager.*controller/load_balancer.py' | head -n 1 || true)"
+
+if [ -z "$CONTROLLER_PID" ]; then
+    echo "ERROR: Ryu không khởi động được."
+    echo "Kiểm tra logs/controller.log"
     exit 1
 fi
 
+echo "$CONTROLLER_PID" > logs/controller.pid
 echo "Ryu started. PID=$CONTROLLER_PID"
+
 echo "Starting Mininet with MODE=$MODE..."
 echo "Nhấn Ctrl+C tại Mininet CLI để kết thúc topology."
 

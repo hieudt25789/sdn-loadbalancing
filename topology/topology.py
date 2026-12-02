@@ -21,17 +21,17 @@ from mininet.cli import CLI
 MODE = os.getenv("MODE", "K2").upper()
 
 if MODE in ("EQUAL", "K1"):
-    CPU_H2 = CPU_H3 = CPU_H4 = 0.4
-    BW_H2 = BW_H3 = BW_H4 = 20
+    CPU_H3 = CPU_H4 = CPU_H5 = 0.4
+    BW_H3 = BW_H4 = BW_H5 = 20
 
 elif MODE == "K2":
-    CPU_H2 = 0.3
-    CPU_H3 = 0.2
-    CPU_H4 = 0.1
+    CPU_H3 = 0.3
+    CPU_H4 = 0.2
+    CPU_H5 = 0.1
 
-    BW_H2 = 30
-    BW_H3 = 20
-    BW_H4 = 10
+    BW_H3 = 30
+    BW_H4 = 20
+    BW_H5 = 10
 
 else:
     raise ValueError(
@@ -44,9 +44,9 @@ else:
 # ==================================================
 
 SERVER_CONFIGS = {
-    "h2": "config/nginx-h2.conf",
     "h3": "config/nginx-h3.conf",
     "h4": "config/nginx-h4.conf",
+    "h5": "config/nginx-h5.conf",
 }
 
 
@@ -150,23 +150,10 @@ class LoadBalancerTopo(Topo):
     def build(self):
 
         # Client hosts
-        self.addHost(
-            "h1",
-            ip="10.0.0.1/24"
-        )
-
-        self.addHost(
-            "h5",
-            ip="10.0.0.5/24"
-        )
+        self.addHost("h1", ip="10.0.0.1/24")
+        self.addHost("h2", ip="10.0.0.2/24")
 
         # Web server hosts
-        self.addHost(
-            "h2",
-            ip="10.0.0.2/24",
-            cpu=CPU_H2
-        )
-
         self.addHost(
             "h3",
             ip="10.0.0.3/24",
@@ -179,41 +166,23 @@ class LoadBalancerTopo(Topo):
             cpu=CPU_H4
         )
 
+        self.addHost(
+            "h5",
+            ip="10.0.0.5/24",
+            cpu=CPU_H5
+        )
+
         # OpenFlow switch
         s1 = self.addSwitch("s1")
 
         # Client links
-        self.addLink(
-            "h1", s1,
-            cls=TCLink,
-            bw=100
-        )
-
-        self.addLink(
-            "h5", s1,
-            cls=TCLink,
-            bw=100
-        )
+        self.addLink("h1", s1, cls=TCLink, bw=100)
+        self.addLink("h2", s1, cls=TCLink, bw=100)
 
         # Server links
-        self.addLink(
-            "h2", s1,
-            cls=TCLink,
-            bw=BW_H2
-        )
-
-        self.addLink(
-            "h3", s1,
-            cls=TCLink,
-            bw=BW_H3
-        )
-
-        self.addLink(
-            "h4", s1,
-            cls=TCLink,
-            bw=BW_H4
-        )
-
+        self.addLink("h3", s1, cls=TCLink, bw=BW_H3)
+        self.addLink("h4", s1, cls=TCLink, bw=BW_H4)
+        self.addLink("h5", s1, cls=TCLink, bw=BW_H5)
 
 # ==================================================
 # RUN EXPERIMENT
@@ -260,7 +229,7 @@ def run():
 
         print("\nTopology started successfully.")
 
-        # Start Nginx in h2, h3 and h4
+        # Start Nginx in h3, h4 and h5
         start_web_servers(net)
 
         # Display topology information
@@ -271,21 +240,21 @@ def run():
         print("Controller: 127.0.0.1:6633")
 
         print("h1: Client 1 - 10.0.0.1")
-        print("h5: Client 2 - 10.0.0.5")
+        print("h2: Client 2 - 10.0.0.2")
 
         print(
-            f"h2: Server 1 - 10.0.0.2 "
-            f"- CPU {CPU_H2} - BW {BW_H2} Mbps"
-        )
-
-        print(
-            f"h3: Server 2 - 10.0.0.3 "
+            f"h3: Server 1 - 10.0.0.3 "
             f"- CPU {CPU_H3} - BW {BW_H3} Mbps"
         )
 
         print(
-            f"h4: Server 3 - 10.0.0.4 "
+            f"h4: Server 2 - 10.0.0.4 "
             f"- CPU {CPU_H4} - BW {BW_H4} Mbps"
+        )
+
+        print(
+            f"h5: Server 3 - 10.0.0.5 "
+            f"- CPU {CPU_H5} - BW {BW_H5} Mbps"
         )
 
         print("\nTopology is ready!")

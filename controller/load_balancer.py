@@ -7,6 +7,9 @@ from ryu.controller.handler import (
     set_ev_cls
 )
 from ryu.ofproto import ofproto_v1_3
+from ryu.lib import hub
+import socket
+import subprocess
 from ryu.lib.packet import (
     packet,
     ethernet,
@@ -36,20 +39,20 @@ class LoadBalancer(app_manager.RyuApp):
     SERVERS = [
         {
             'name': 'Server 1',
-            'ip': '10.0.0.2',
-            'mac': '00:00:00:00:00:02',
+            'ip': '10.0.0.3',
+            'mac': '00:00:00:00:00:03',
             'port': 3
         },
         {
             'name': 'Server 2',
-            'ip': '10.0.0.3',
-            'mac': '00:00:00:00:00:03',
+            'ip': '10.0.0.4',
+            'mac': '00:00:00:00:00:04',
             'port': 4
         },
         {
             'name': 'Server 3',
-            'ip': '10.0.0.4',
-            'mac': '00:00:00:00:00:04',
+            'ip': '10.0.0.5',
+            'mac': '00:00:00:00:00:05',
             'port': 5
         }
     ]
@@ -64,15 +67,21 @@ class LoadBalancer(app_manager.RyuApp):
             'mac': '00:00:00:00:00:01',
             'port': 1
         },
-        '10.0.0.5': {
+        '10.0.0.2': {
             'name': 'Client 2',
-            'mac': '00:00:00:00:00:05',
+            'mac': '00:00:00:00:00:02',
             'port': 2
         }
     }
 
     # Idle timeout used to estimate inactive connections
     FLOW_IDLE_TIMEOUT = 15
+
+    # Health check configuration
+    HEALTH_CHECK_INTERVAL = 5
+    HEALTH_CHECK_TIMEOUT = 1
+    HEALTH_CHECK_FAIL_THRESHOLD = 2
+    HEALTH_CHECK_SUCCESS_THRESHOLD = 2
 
     # ==================================================
     # 4. INITIALIZATION
@@ -99,6 +108,16 @@ class LoadBalancer(app_manager.RyuApp):
         # Round Robin tie-breaking index
         self.rr_index = 0
 
+        # Backend health state
+        self.server_health = {
+            server['ip']: {
+                'healthy': True,
+                'consecutive_failures': 0,
+                'consecutive_successes': 0
+            }
+            for server in self.SERVERS
+        }
+
         # Basic MAC learning
         self.mac_to_port = {}
 
@@ -109,18 +128,116 @@ class LoadBalancer(app_manager.RyuApp):
             self.active_connections
         )
 
+        # Start periodic backend health checks
+        self.health_thread = hub.spawn(self.health_check_loop)
+
     # ==================================================
-    # 5. LEAST CONNECTIONS ALGORITHM
+    # 5. SERVER HEALTH CHECK
+    # ==================================================
+
+    def check_server_health(self, server):
+        """Check backend TCP service from Mininet H1 namespace."""
+        try:
+            pid_result = subprocess.run(
+                ['pgrep', '-f', 'mininet:h1'],
+                capture_output=True,
+                text=True,
+                timeout=1
+            )
+
+            if pid_result.returncode != 0:
+                return False
+
+            h1_pid = pid_result.stdout.strip().splitlines()[0]
+
+            probe = subprocess.run(
+                [
+                    'mnexec', '-a', h1_pid,
+                    '/usr/bin/python3', '-c',
+                    (
+                        'import socket, sys; '
+                        's = socket.create_connection('
+                        '(sys.argv[1], int(sys.argv[2])), timeout=1); '
+                        's.close()'
+                    ),
+                    server['ip'],
+                    str(self.SERVICE_PORT)
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=self.HEALTH_CHECK_TIMEOUT + 1
+            )
+
+            return probe.returncode == 0
+
+        except (OSError, subprocess.TimeoutExpired, IndexError):
+            return False
+
+    def health_check_loop(self):
+        """Periodically update backend health status."""
+        while True:
+            for server in self.SERVERS:
+                ip = server['ip']
+                state = self.server_health[ip]
+                is_healthy = self.check_server_health(server)
+
+                if is_healthy:
+                    state['consecutive_successes'] += 1
+                    state['consecutive_failures'] = 0
+
+                    if (
+                        not state['healthy']
+                        and state['consecutive_successes']
+                        >= self.HEALTH_CHECK_SUCCESS_THRESHOLD
+                    ):
+                        state['healthy'] = True
+                        state['consecutive_successes'] = 0
+                        self.logger.info(
+                            '[HEALTH CHECK] %s (%s) RECOVERED',
+                            server['name'], ip
+                        )
+                else:
+                    state['consecutive_failures'] += 1
+                    state['consecutive_successes'] = 0
+
+                    if (
+                        state['healthy']
+                        and state['consecutive_failures']
+                        >= self.HEALTH_CHECK_FAIL_THRESHOLD
+                    ):
+                        state['healthy'] = False
+                        state['consecutive_failures'] = 0
+                        self.logger.warning(
+                            '[HEALTH CHECK] %s (%s) DOWN - removed from selection',
+                            server['name'], ip
+                        )
+
+            hub.sleep(self.HEALTH_CHECK_INTERVAL)
+
+    # ==================================================
+    # 6. LEAST CONNECTIONS ALGORITHM
     # ==================================================
 
     def select_server(self):
 
+        healthy_servers = [
+            server for server in self.SERVERS
+            if self.server_health[server['ip']]['healthy']
+        ]
+
+        if not healthy_servers:
+            self.logger.error(
+                '[LEAST CONNECTIONS] No healthy backend available'
+            )
+            return None
+
         min_connections = min(
-            self.active_connections.values()
+            self.active_connections[server['ip']]
+            for server in healthy_servers
         )
 
         candidates = [
-            server for server in self.SERVERS
+            server for server in healthy_servers
             if self.active_connections[server['ip']]
             == min_connections
         ]
@@ -527,8 +644,15 @@ class LoadBalancer(app_manager.RyuApp):
         if not is_new_syn:
             return
 
-        # Select server with the fewest active connections
+        # Select a healthy server with the fewest active connections
         server = self.select_server()
+
+        # No healthy backend: do not install forwarding flows
+        if server is None:
+            self.logger.warning(
+                '[LOAD BALANCER] Dropping new connection: no healthy backend'
+            )
+            return
 
         # Register connection and increase counter
         cookie = self.register_connection(
@@ -557,6 +681,17 @@ class LoadBalancer(app_manager.RyuApp):
         )
 
         datapath.send_msg(packet_out)
+
+        self.logger.info(
+            '[PACKET OUT] client=%s:%s server=%s:%s '
+            'in_port=%s out_port=%s',
+            ip_pkt.src,
+            tcp_pkt.src_port,
+            server['ip'],
+            self.SERVICE_PORT,
+            in_port,
+            server['port']
+        )
 
         self.logger.info(
             '[NEW CONNECTION] %s:%s -> %s:%s via %s',
